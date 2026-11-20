@@ -1,0 +1,276 @@
+---
+title: "Module6_Team2"
+author: "Noah Baccay, John Evans, Grace Jacobs, Kayla Serrano"
+date: "2026-11-15"
+output: html_document
+bibliography: BIOL3140.bib
+---
+
+<!-- for comments -->
+  <style>
+  div.comment pre { background-color:#ffbbbb; }
+  div.comment pre.r { background-color:#ffbbbb; }
+  div.comment {color: red;}
+  </style>
+  
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  message = FALSE,
+  warning = FALSE
+  )
+
+library(rnaturalearth)
+library(sf)
+library(tidyverse)
+library(stars)
+library(randomForest)
+library(mapview)
+set.seed(137)
+```
+
+## Introduction
+
+The white-tailed deer (Odocoileus virginianus) of the family Cervidae is an ecologically and economically important species found from the subartic regions of North America to the tropical regions on northern South America. While population numbers in the United States are now near the estimated pre-colonial population of 30 million individuals, populations declines to approximately 2 million individuals by 1900, largely due to overhunting and a lack of effective management. Owing to this history, understanding the spatial distribution of white-tailed deer is important from a wildlife management perspective.
+
+Of particular interest is the white-tailed deer population in New England, a region that historically marked the northern extent of their distribution. Although white-tail deer were nearly extirpated from New England by the 19th century, modern ecological management policies have resulted in substantial population recovery, particularly in the last few decades. However, present-day New England contains landscapes characterized by varying patterns of human land use. Previous research has demonstrated habitat preference and rejection behavior with respect to human land usage in white-tailed deer [@WTDGilbertson22]. However, this study occurred exclusively within Wisconsin and did not examine multiple forms of land usage as variables. Building upon this research, our study examines whether deer harvest varies spatially across New Hampshire and whether these differences are associated with land-use patterns. We use white-tailed deer harvest per square mile (HSM) as a proxy for abundance and apply random forest modeling to assess the predictive important of different land-cover categories. 
+
+## Methodology
+
+To understand the spatial distribution of white-tailed deer in New England, we focused our analysis on the state of New Hampshire, a region with diverse naturally occurring habitats and human land usage patterns. As a proxy for deer population, we used publicly-available data on deer harvest per square mile (HSM) published by the New Hampshire Fish and Game Department [@NHDeerData]. In particular, we used annual deer harvest summaries from 2021 to 2023. For geometric data, we used a map of New Hampshire’s political boundaries [@NHPoliticalBoundaries]. Land cover data was obtained from the Multi-Resolution Land Characteristics (MRLC) Consortium in raster form [@NLCD2021]. The latter was downsampled by a factor of 30 for ease of analysis.
+
+The deer harvest, political boundary, and land-cover datasets were then combined using the tidyverse and sf packages. We mapped mean HSM across New Hampshire towns using an interactive map to visually assess geographic patterns in deer harvest. We calculated the relative proportions of each land-cover category within each town and applied an arcsine-square-root transformation to these proportions. We then used random forest regression to evaluate whether land-cover proportions could predict deer harvest density. This dataset was altered such that it contained solely values required for a random forest analysis, which was performed with an mtry value of 2 and tree number of 1000. We compared observed and out-of-bag predicted HSM to assess model performance. Additionally, we used the varImpPlot() function from the randomForest package to analyze which land cover categories were most important for predicting HSM. This answers the question as to how the spatial distribution is correlated to land usage.
+
+To understand the optimality of the parameters chosen for the random forest model, we then plotted the number of trees against the error in the random forest object rf1 to determine if the number of trees was sufficient. We additionally used the tuneRF() function of the randomForest package to determine the optimal mtry number. A second random forest model was fitted using the tuned parameter, and its performance was evaluated using out-of-bag mean squared error, explained variance, and variable importance.
+
+### Data Downloading
+
+```{r Data download}
+nh <- read_sf("data/NH/New_Hampshire_Political_Boundaries.shp") %>%
+  rename(TOWN=pbpNAME)
+
+
+#CPK: This is just and example [-1]
+ggplot() +
+  geom_sf(data = nh)+
+  geom_sf_text(
+    data=nh %>% filter(TOWN=="Rochester"),
+    aes(label=TOWN)
+    )+
+  theme_void() 
+
+deer <- read_csv("https://bcorgbio.github.io/class/data/NH_deer.txt") %>%
+  mutate(
+    TOWN=str_replace(TOWN,"_"," ") %>% 
+      str_to_title()
+  ) %>% 
+  group_by(TOWN) %>% 
+  summarise_at("HSM",mean)
+
+
+#large data set, 30m resolution
+lu <- stars::read_stars("data/land_use/NLCD_2021_Land_Cover_L48_20230630_qtPZ6zMaTAibmibqfd37.tiff")
+
+lu2 <- lu %>% 
+  setNames("land_use") %>% 
+  st_transform( st_crs(nh)) %>% 
+  st_downsample(30,mean) %>% 
+  st_crop(nh)  #lower res for plotting and handling
+
+```
+
+### Next Step 1: Creating the nh_deer object
+
+```{r nh_deer}
+nh_deer <- nh%>%
+  dplyr::select(TOWN, geometry)%>%
+  left_join(deer, by="TOWN")
+
+head(nh_deer)
+```
+
+### Next Step 2: Creating the nh_lu object
+
+```{r nh_lu}
+nh_lu <- lu2%>%
+  st_as_sf()%>%
+  st_join(nh%>%
+            dplyr::select(TOWN))%>%
+  dplyr::select(land_use, TOWN, geometry)
+
+head(nh_lu)
+```
+
+### Next Step 3: Creating the nh_dat object
+
+```{r nh_dat}
+nh_dat <- nh_lu %>%
+  st_drop_geometry() %>%
+  mutate(land_use = as.factor(land_use),
+         TOWN = as.factor(TOWN)) %>%
+  group_by(TOWN, land_use, .drop = FALSE) %>%
+  dplyr::count() %>%
+  group_by(TOWN) %>%
+  mutate(prop = n / sum(n)) %>%
+  ungroup() %>%
+  dplyr::select(TOWN, land_use, prop) %>%
+  pivot_wider(names_from = land_use, values_from = prop,
+              names_prefix = "lu_", values_fill = 0) %>%
+  mutate(TOWN = as.character(TOWN)) %>%
+  left_join(st_drop_geometry(nh_deer), by = "TOWN")
+
+
+head(nh_dat)
+
+```
+
+### Next Step 4: Creating the rf_dat object
+
+```{r rf_dat}
+arc_sin <- function(x) asin(sqrt(x))
+
+rf_dat <- nh_dat %>%
+  mutate(across(starts_with("lu_"), arc_sin)) %>%
+  dplyr::select(-TOWN) %>%
+  na.omit()%>%
+  rename_with(make.names)
+
+head(rf_dat)
+```
+
+### Performing an initial Random Forest
+
+```{r rf1}
+rf_dat1<-rf_dat
+rf1 <- randomForest(HSM ~ ., data = rf_dat1, mtry = 2, ntree = 1000, importance = TRUE)
+rf_dat1$pred_HSM<- rf1$predicted
+
+
+
+rf_dat1 %>% 
+  mutate_at(c("HSM","pred_HSM"),log) %>% 
+  ggplot(aes(HSM,pred_HSM))+
+  geom_point()+
+  geom_smooth(method="lm")
+
+varImpPlot(rf1,type=1)
+
+plot(rf1)
+```
+<div class="comment">
+We need figure captions for all figures [-2]
+</div>
+
+### Tuning the Random Forest Model
+
+```{r tuning}
+tuneRF(x=rf_dat %>% dplyr::select(-HSM),
+       y=rf_dat$HSM,
+       stepFactor=0.5,
+       ntreeTry=1000,
+       trace=F,
+       mtryStart = 1,
+       improve = 0.01,
+)
+```
+We observe that the optimal mtry value is 8.
+
+### Optimized Random Forest Model
+```{r Optimized RF}
+rf_dat2 <- rf_dat
+rf2 <- randomForest(HSM ~ ., data = rf_dat2, mtry = 8, ntree = 1000, importance = TRUE)
+rf_dat2$pred_HSM<- rf2$predicted
+
+
+
+rf_dat2 %>% 
+  mutate_at(c("HSM","pred_HSM"),log) %>% 
+  ggplot(aes(HSM,pred_HSM))+
+  geom_point()+
+  geom_smooth(method="lm")
+
+varImpPlot(rf2,type=1)
+
+plot(rf2)
+```
+
+## Results
+
+### Spatial Distribution of White-Tailed Deer Harvest
+
+White-tailed deer harvest per square mile (HSM) varied geographically across New Hampshire (Figure 1). Harvest density was generally lowest in the northern portion of the state, where many towns had HSM values below 2, and increased toward southern New Hampshire. The highest harvest densities were concentrated along the southeastern portion of the state, where several neighboring towns had HSM values around or above 8. These patterns indicate  spatial heterogeneity in deer harvest, with visible clusters of high and low harvest densities, suggesting potential spatial autocorrelation among neighboring towns. Towns without harvest data are indicated in gray.
+
+```{r map, fig.cap = "Figure 1. Mean white-tailed deer harvest per square mile"}
+mapview(nh_deer, zcol = "HSM",
+        layer.name = "Harvest per sq. mi",
+        map.types = "OpenStreetMap")
+
+# Gray towns lack harvest data
+```
+
+### Relationship Between Land Use and Deer Harvest
+
+```{r model statistics}
+rf2
+tail(rf2$rsq, 1) * 100
+tail(rf2$mse, 1)
+importance(rf2, type = 1) %>%
+  as.data.frame() %>%
+  tibble::rownames_to_column("Land_Use") %>%
+  arrange(desc(`%IncMSE`))
+```
+<div class="comment">
+We need a description caption for tables, too [-2]
+</div>
+Random forest regression demonstrated that land-use composition was predictive of deer harvest density. Tuning identified an optimal mtry value of 8, and the optimized model explained 60.26% of the variation in HSM with an out-of-bag mean squared error of 0.8742. The relationship between observed and predicted HSM was positive (Figure 2), although several outliers from the fitted trend were observed, particularly at lower harvest densities. Prediction error decreased with additional trees and stabilized as the model approached 1,000 trees. Variable importance analysis (Figure 3) identified hay/pasture (39.28% IncMSE) as the most influential predictor, followed by deciduous forest (24.19%), woody wetlands (17.97%), and mixed forest (15.59%). These findings indicate that variation in land-use composition provides substantial predictive information about deer harvest density, with agricultural and forested land-cover categories among the most influential predictors. However, variable importance reflects predictive contribution rather than a causal relationship between land use and deer harvest.
+
+```{r rf results, fig.cap = "Figure 2. Log-Scaled Observed vs. OOB-Predicted harvest per sq mile"}
+
+rf_dat2 %>%
+  mutate_at(c("HSM", "pred_HSM"), log) %>%
+  ggplot(aes(HSM, pred_HSM)) +                  
+  geom_point() +                
+  geom_smooth(method = "lm") +
+  labs(x = "log obs HSM", y = "log pred HSM") +
+  theme_classic()
+```
+
+```{r importance, fig.cap = "Figure 3. Importance of land-use classes (%IncMSE) in the optimized random forest."}
+varImpPlot(rf2, type = 1, main = "")
+```
+
+## Discussion
+
+Our findings suggest that white-tailed deer harvest varies geographically across New Hampshire and that land-use composition serves as a meaningful predictor of this variation. Potential spatial autocorrelation in deer harvest is suggested by the clustering of high harvest densities in southern New Hampshire and lower densities in the northern region. Additionally, our optimized random forest model explained 60.26% of the variation in harvest per square mile, indicating that land-cover proportions provide substantial predictive information. Hay/pasture was the most important predictor, followed by deciduous forest, woody wetland, and mixed forest. According to these results, both agricultural and forested landscapes are relevant to understanding patterns in deer harvest. However, variable importance does not determine whether these land-cover types increase or decrease harvest density. 
+
+Our findings are consistent with previous research determining that land use influences white-tailed deer ecology. Gilbertson et al. (2022) found that agricultural land use shaped white-tailed deer dispersal patterns in Wisconsin [@WTDGilbertson22]. Although this study focused on deer movement rather than harvest density, both emphasize the importance of landscape characteristics in understanding deer populations. Out analysis in particular, has several limitations. Deer harvest serves only as a representation for abundance and may reflect differences in hunting effort, regulations, and accessibility. Furthermore, reducing the spatial resolution of the land-cover dataset may have influenced the representation of different habitat types, which our analysis does not formally test through spatial autocorrelation. Despite these constraints, our findings demonstrate the potential value of combining spatial data and predictive modeling to be used in wildlife management, especially when identifying landscape characteristics that warrant further investigation. 
+
+<div class="comment">
+This is a great discussion. However, we need one addition paper not cited in the introduction. [-2]
+</div>
+
+## Author Contributions
+John Evans: Contributed to drafting the introduction and methodology, preparing the datasets, and developing the initial random forest analysis.
+
+Noah Baccay: Contributed to data processing, random forest modeling, and visualizations for the Results section.
+
+Grace Jacobs: Contributed to organizing and revising the report, integrating the data analysis and visualizations, and further developing the Results section.
+
+Kayla Serrano: Contributed to consolidating individual team members' work into a cohesive final report, reviewing and organizing the final R Markdown, and writing the Discussion section.
+
+## AI-Use Statement
+
+AI was used to not used to complete this project. The module project instructions and class book were used to complete this project. 
+
+## References
+
+
+<div class="comment">
+The code execution is flawless and this reads really well with lots of great insight. But, we have to adhere the the report requirements, i.e., captions and references. 
+
+Total points: 44
+</div>
+
+#Peer evaluation: 
+
+Your peer(s) found that you were helpful in all aspects of the project. Keep up the good team work.
