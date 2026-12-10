@@ -1,0 +1,46 @@
+### my comments preceded by `CPK:`
+---
+title: "WCR 12"
+author: "Kayla Serrano"
+date: "2026-12-02"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+library(tidyverse)
+library(lme4)
+library(MuMIn)
+library(lmerTest)
+```
+
+```{r}
+# Import data
+fish <- read_csv("https://bcorgbio.github.io/class/data/fish_size.csv")
+
+# Fit a linear mixed effects model
+m1 <- lmer(size ~ week + temp + (1 | fish_id),
+           data = fish,
+           REML = FALSE,
+           na.action = na.fail)
+
+# Dredge the model 
+m1_dredge <- dredge(m1)
+m1_dredge
+
+# Extract the best-fitting model 
+best_model <- get.models(m1_dredge, subset = 1)[[1]]
+
+# Run an ANOVA
+anova(best_model) #CPK: Needed car::Anova [-2]
+```
+
+
+
+
+<div class="comment">
+Last one, Kayla!!
+
+Total points: 8
+</div>
