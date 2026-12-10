@@ -1,0 +1,346 @@
+---
+title: "Module 7 Team 1"
+author: "Kayla Serrano, Michael Sardella, Ben Howland, Graham LeBlanc"
+date: "2026-12-07"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+library(rgbif)
+library(tidyverse)
+library(MuMIn)
+library(data.table)
+library(lme4)
+library(car)
+```
+
+<!-- for comments -->
+  <style>
+  div.comment pre { background-color:#ffbbbb; }
+  div.comment pre.r { background-color:#ffbbbb; }
+  div.comment {color: red;}
+  </style>
+
+
+## Introduction 
+
+Trans-Gulf migrants (TGMs) are neotropical passerines that winter in Central and South America and fly nonstop across the Gulf of Mexico every spring to reach their breeding grounds in temperate regions of North America. The arrival time of a bird in its breeding grounds has important survival implications for that particular organism. Arriving early may increase the chance of finding a mate and breeding more than once, at the cost of low food abundance at that time. In the same way, a late arrival time may make it harder to find a mate, yet there may be more abundant sources of food later in the season [@smith2005; @newton2008].
+
+Climate change is shifting the timing of spring in North America, with warmer temperatures arriving earlier and food resources like insects becoming available sooner. For TGM’s this creates a massive problem. They spend the majority of the year thousands of miles away from their breeding zones, and have no way of sensing the temperature in North America before they leave. As the climate warms, species that fail to shift their arrival time to match the shifting “goldilocks zone” that increasingly early springs bring may experience difficulties finding mates, or food. This can lead to population decline [@both2006]. Whether and how TGMs adjust their arrival in response to conditions along their route and on their breeding grounds remains debated [@knudsen2011].
+
+Part of the reason this remains unresolved is that most previous studies relied on banding, field observations, or tracking [@smith2005; @askeyev2009]. These methods are often limited to a few sites or a short time span. New platforms like eBird hold decades of sightings submitted by birders across the continent, which makes it possible to study arrival timing on a much larger scale. In this study, we asked whether the spring arrival time of TGMs in Massachusetts is related to temperature and wind conditions along their migration route. To answer this question, we focused on five TGMs: the ovenbird (Seiurus aurocapilla), Nashville warbler (Leiothlypis ruficapilla), bobolink (Dolichonyx oryzivorus), scarlet tanager (Piranga olivacea), and blackpoll warbler (Setophaga striata). We estimated when each species arrived in Massachusetts each year and tested if weather at points along an assumed migration path from the Gulf Coast, based on typical travel distances [@hallkarlsson2008], helps to explain the variation in arrival from year to year.
+
+
+## Methods 
+
+We obtained human-observation records of the five species in Massachusetts for April and May of 2000–2025 from the Global Biodiversity Information Facility (GBIF), using the occ_download() function in the rgbif R package with Professor Kenaley’s GBIF credentials (download DOI: 10.15468/dl.7c696e). Daily weather data for three NOAA stations along an assumed migration path (Mobile, AL; Charlotte, NC; Boston, MA) were provided by Professor Kenaley (originally pulled with rnoaa) and included minimum and maximum temperature and wind speed and direction.
+
+For each species and year, we summed the individuals recorded on each Julian day (records without an individual count did not add to the daily total), calculated the cumulative proportion of individuals recorded, and fit a logistic curve to it with nls() and SSlogis(). We defined arrival day as the Julian day on the fitted curve closest to 25% of the population having arrived. For the weather data, we computed the northward component of each day’s fastest two-minute wind (positive values are tailwinds) and then, for each station, the 7-day rolling mean of minimum temperature, maximum temperature, and northward wind. These rolling means ended 11 days before the arrival day for Mobile, 4 days before for Charlotte, and 0 days before for Boston, to reflect the time birds would take to travel from each station to Massachusetts.
+
+We then fit a linear mixed-effects model (lme4) of arrival day with all nine weather variables as fixed effects and year and species as random intercepts. We used dredge() from MuMIn with all nine weather variables specified in fixed=, so it returned only this model, and tested it with a Type II Wald chi-square test using Anova() from the car package.
+
+```{r species_selection, include=FALSE}
+species <- c("Seiurus aurocapilla", 
+             "Leiothlypis ruficapilla", 
+             "Dolichonyx oryzivorus", 
+             "Piranga olivacea", 
+             "Setophaga striata")
+``` 
+
+The GBIF request is shown here but not rerun when the report is knit; its results were saved to `module7.massbird.data.RDS`.
+
+```{r gbif_download, eval=FALSE}
+tgms <- read_csv("https://bcorgbio.github.io/class/tgms.csv")
+
+taxon_keys <- tgms %>% 
+  filter(sp %in% species) %>% 
+  pull(id)
+
+job <- occ_download(
+  pred_in("taxonKey", unique(taxon_keys)),
+  pred_in("year", 2000:2025),
+  pred_in("month", 4:5),
+  pred("country", "US"),
+  pred("stateProvince", "Massachusetts"),
+  pred("basisOfRecord", "HUMAN_OBSERVATION"),
+  format = "SIMPLE_CSV",
+  user  = "ckenaley",
+  pwd   = "orgbio26",
+  email = "kenaley@bc.edu"
+)
+
+occ_download_wait(job)
+dat <- occ_download_import(occ_download_get(job, overwrite = TRUE), fill = TRUE)
+saveRDS(dat, "module7.massbird.data.RDS")
+```
+
+```{r load_data, include=FALSE}
+dat <- readRDS("module7.massbird.data.RDS")
+```
+
+```{r, include=FALSE}
+dat %>%
+  group_by(year,species) %>%
+  summarise(count=sum(individualCount,na.rm = T)) %>%
+  ggplot(aes(x=year,y=count,col=species)) +
+  geom_point()
+```
+
+```{r load_weather, include=FALSE}
+
+weather <- readRDS("weather_data.RDS")
+
+```
+
+```{r, include=FALSE}
+weather <- weather %>%
+  mutate(id   = sub("GHCND:", "", id),
+         year = as.integer(str_sub(date,1,4)),
+         date = as.Date(date),
+         name = case_when(id == "USW00013894" ~ "AL",   # Mobile
+                          id == "USW00013881" ~ "NC",   # Charlotte
+                          id == "USW00014739" ~ "MA")) %>% # Boston
+  group_by(year) %>%
+  mutate(j.day = julian(date,
+                        origin = as.Date(paste0(unique(year), "-01-01"))),
+         wnd = -wsf2 * cos(wdf2 * pi / 180)) %>%
+  dplyr::select(id, year, j.day, tmin, tmax, wnd, name) %>%
+  ungroup()
+```
+
+```{r, include=FALSE}
+weather_wk <- weather%>%
+  left_join(
+    tibble(name = c("AL", "NC", "MA"),
+           lag_days = c(11L, 4L, 0L)
+           ),
+    by = "name"
+  ) %>%
+  group_by(id, year) %>%
+  arrange(j.day, .by_group = TRUE) %>%
+  mutate(across(
+    c(tmin, tmax, wnd),
+    ~ dplyr::lag(
+      data.table::frollmean(.x, n = 7L, align = "right"),
+      n = first(lag_days)
+    ),
+    .names = "wk.{.col}"
+  )) %>%
+  ungroup() %>%
+  select(id, year, j.day, name, starts_with("wk."))
+
+weather_wk %>%
+  ggplot(aes(j.day,wk.wnd)) +
+  geom_point(alpha=0.05) +
+  geom_smooth() +
+  facet_wrap(.~name) +
+  ylab("Northward wind component")
+```
+
+```{r, include=FALSE}
+all_birds <- dat %>%
+  filter(species %in% .env$species) %>%
+  group_by(species, year) %>%
+  mutate(
+    date = as.Date(paste0(year, "-", month, "-", day)),
+    j.day = julian(date, origin = as.Date(paste0(unique(year), "-01-01")))
+  ) %>%
+  filter(!is.na(j.day)) %>%
+  group_by(species, year, j.day, date) %>%
+  summarise(day.tot = sum(individualCount, na.rm = TRUE)) %>%
+  group_by(species, year) %>%
+  arrange(j.day, .by_group = TRUE) %>%
+  filter(sum(day.tot) > 0) %>%
+  mutate(prop = cumsum(day.tot / sum(day.tot, na.rm = TRUE))) %>%
+  filter(year > 1999)
+```
+
+```{r, include=FALSE}
+all_pred <- all_birds %>%
+  group_by(species,year)%>%
+  reframe(
+    pred = tryCatch(
+      predict(
+        nls(prop~SSlogis(j.day, Asym, xmid, scal)),
+        newdata=data.frame(j.day=min(j.day):max(j.day))
+      ),
+      error = function(e) {
+        tryCatch(
+          predict(
+            nls(prop~SSlogis(j.day, Asym, xmid, scal),
+                algorithm="port",
+                start=list(Asym=1,
+                           xmid=j.day[which.min(abs(prop-0.5))],
+                           scal=3),
+                lower=c(Asym=0.5, xmid=0, scal=0.1),
+                upper=c(Asym=1.5, xmid=366, scal=Inf),
+                control=nls.control(maxiter=500)),
+            newdata=data.frame(j.day=min(j.day):max(j.day))
+          ),
+          error = function(e) NA_real_
+        )
+      }
+    ),
+    j.day=min(j.day):max(j.day)
+  )
+```
+
+```{r, include=FALSE}
+all_arrive <- all_pred %>%
+  group_by(species,year)%>%
+  filter(j.day==j.day[which.min(abs(pred-0.25))])%>%
+  ungroup()
+```
+
+```{r, include=FALSE}
+all_weather <- all_arrive %>%
+  left_join(
+    weather_wk %>% ungroup() %>%
+      select(year, j.day, name, wk.tmin, wk.tmax, wk.wnd),
+    by = c("year", "j.day"),
+    relationship = "many-to-many"
+  ) %>%
+  pivot_wider(
+    names_from = name,
+    values_from = c(wk.tmin, wk.tmax, wk.wnd)
+  )
+```
+
+```{r, include=FALSE}
+wx <- c("wk.tmax_MA", "wk.tmin_MA", "wk.wnd_MA",
+        "wk.tmax_NC", "wk.tmin_NC", "wk.wnd_NC",
+        "wk.tmax_AL", "wk.tmin_AL", "wk.wnd_AL")
+```
+
+```{r, include=FALSE}
+all_lmer_full <- lmer(
+  j.day ~ wk.tmin_AL + wk.tmax_AL + wk.wnd_AL +
+    wk.tmin_NC + wk.tmax_NC + wk.wnd_NC +
+    wk.tmin_MA + wk.tmax_MA + wk.wnd_MA +
+    (1|year) + (1|species),
+  data = all_weather,
+  REML = FALSE,
+  na.action = na.fail
+)
+
+summary(all_lmer_full)
+```
+
+```{r, include=FALSE}
+all_dredge <- dredge(all_lmer_full)
+
+best_lmer <- get.models(all_dredge, subset = 1)[[1]]
+
+summary(best_lmer)
+```
+
+```{r, include=FALSE}
+car::Anova(best_lmer)
+```
+
+```{r, include=FALSE}
+all_dredge %>%
+  knitr::kable(digits = 2,
+               caption = "Five-Species Model Selection Table")
+```
+
+## Results
+
+A total of `r format(nrow(dat), big.mark = ",")` occurrence records were collected for the five selected species in Massachusetts during April and May from 2000 to 2025. Logistic modeling estimated arrival dates for `r nrow(all_arrive)` of the 130 possible species-year combinations, with arrival timing varying among species across years (Figure 1). 
+
+The linear mixed-effects model incorporating all five species identified two significant predictors of spring arrival timing. Higher maximum temperatures in Massachusetts (p = 0.0091; Figure 2) and stronger northward winds in North Carolina (p = 0.0322; Figure 3) were associated with earlier arrival. The remaining seven weather variables did not exhibit statistically significant associations with arrival timing (Table 1). Variation in baseline arrival timing was greater among species (SD = `r unname(round(attr(VarCorr(best_lmer)$species, "stddev"), 2))` days) than among years (SD = `r unname(round(attr(VarCorr(best_lmer)$year, "stddev"), 2))` days).
+
+```{r arrival_plot, echo=FALSE, fig.cap="Figure 1. Estimated spring arrival dates for five migratory bird species in Massachusetts from 2000 to 2025."}
+all_arrive %>%
+  ggplot(aes(year,j.day))+
+  geom_point()+
+  facet_wrap(~species)+
+  labs(x="Year",
+       y="Estimated arrival day (Julian day)")+
+  theme_bw()
+```
+
+```{r temperature_plot, echo=FALSE, message=FALSE, fig.cap="Figure 2. Relationship between average daily maximum temperature in Massachusetts and estimated spring arrival timing across five migratory bird species. Lines represent species-specific linear trends."}
+all_weather %>%
+  ggplot(aes(x=wk.tmax_MA, y=j.day, color=species))+
+  geom_point()+
+  geom_smooth(method="lm", se=FALSE)+
+  labs(x="Maximum temperature in Massachusetts",
+       y="Estimated arrival day (Julian day)",
+       color="Species")+
+  theme_bw()
+```
+
+```{r wind_plot, echo=FALSE, message=FALSE, fig.cap="Figure 3. Relationship between average northward wind in North Carolina and estimated spring arrival timing in Massachusetts across five migratory bird species. Lines represent species-specific linear trends."}
+all_weather %>%
+  ggplot(aes(x=wk.wnd_NC, y=j.day, color=species))+
+  geom_point()+
+  geom_smooth(method="lm", se=FALSE)+
+  labs(x="Northward wind in North Carolina",
+       y="Estimated arrival day (Julian day)",
+       color="Species")+
+  theme_bw()
+```
+
+```{r five_species_anova, echo=FALSE}
+car::Anova(best_lmer) %>%
+  as.data.frame() %>%
+  tibble::rownames_to_column("Weather Variable") %>%
+  knitr::kable(
+    digits = 4
+  )
+```
+
+## Discussion
+
+Arrival in Massachusetts varied with weather along the migration route, though weakly. Across all five species, warmer maximum temperatures in Massachusetts (p = 0.0091) and stronger northward winds in North Carolina (p = 0.0322) were associated with earlier arrival, whereas none of the Alabama variables were significant. Because positive wind values are tailwinds, this fits the idea that favorable winds along the middle of the route speed migrants [@newton2008; @moore1987], and temperature at the destination seems to matter too. Most of the variation was among species rather than among years. These results support the view that migrants respond to weather, at least modestly, but they do not settle the debate over how strongly they track temperature [@knudsen2011].
+
+If arrival depends on spring temperature in Massachusetts and on winds en route, warming could let these species arrive somewhat earlier. The response we found is small, though, so arrival may not keep pace if food peaks advance faster, and such mismatch has been linked to population declines [@both2006]. Our results show associations, not causes, and have several limits: eBird effort grew over the period, Nashville and Blackpoll Warblers are largely passage migrants in Massachusetts, and we sampled only three stations along an assumed route.
+
+
+## Author Contributions
+
+Michael - Discussion, code review and writing, bibliography
+
+Kayla - Results and code
+
+Ben - Code and Methods
+
+Graham - Intro and Code
+
+## References 
+
+Askeyev, Oleg V, Tim H Sparks, and Igor V Askeyev. 2009. “Earliest Recorded Tatarstan Skylark in 2008: Non-Linear Response to Temperature Suggests Advances in Arrival Dates May Accelerate.” Climate Research 38 (3): 189–92.
+
+Both, Christiaan, Sandra Bouwhuis, CM Lessells, and Marcel E Visser. 2006. “Climate Change and Population Declines in a Long-Distance Migratory Bird.” Nature 441 (7089): 81–83.
+
+Hall-Karlsson, K Susanna S, and Thord Fransson. 2008. “How Far Do Birds Fly During One Migratory Flight Stage?” Ringing & Migration 24 (2): 95–100.
+
+Knudsen, Endre, Andreas Lindén, Christiaan Both, Niclas Jonzén, Francisco Pulido, Nicola Saino, William J Sutherland, et al. 2011. “Challenging Claims in the Study of Migratory Birds and Climate Change.” Biological Reviews 86 (4): 928–46.
+
+Moore, Frank, and Paul Kerlinger. 1987. “Stopover and Fat Deposition by North American Wood-Warblers (Parulinae) Following Spring Migration over the Gulf of Mexico.” Oecologia 74 (1): 47–54.
+
+Newton, I. 2008. The Ecology of Bird Migration. Academic Press, London.
+
+Smith, Robert J, and Frank R Moore. 2005. “Arrival Timing and Seasonal Reproductive Performance in a Long-Distance Migratory Landbird.” Behavioral Ecology and Sociobiology 57 (3): 231–39.
+
+
+## AI Statement
+
+AI was used to proof-read code, especially when an error message would appear in the console. 
+
+
+
+
+<div class="comment">
+What an impressive project. The weather and bird data is flawlessly integrated. I led you out with LME models, but y'all took the reigns and achieved a lot. The writing is really great---polished, focused, and insightful (esp. concerning the limitations of the study). My only critique is minor---no bibtex-based bibliography [-4].
+
+
+Well done, Team 1!
+
+Total points: 47
+</div>
+
+#Peer evaluation: 
+
+Unfortunately, your peer(s) did not submit evalutations of your contributions.
