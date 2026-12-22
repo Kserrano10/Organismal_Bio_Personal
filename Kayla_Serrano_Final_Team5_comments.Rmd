@@ -1,0 +1,549 @@
+---
+title: "Team 5 Final Project"
+author: "Olivia Crandall, Kayla Serrano, Grace Jacobs, Sophia Purifory"
+date: "2026-12-18"
+output: html_document
+bibliography: "BIOL3140.bib"
+---
+
+
+  <style>
+  div.comment pre { background-color:#ffbbbb; }
+  div.comment pre.r { background-color:#ffbbbb; }
+  div.comment {color: red;}
+  </style>
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(tidyverse)
+library(ape)
+library(phytools)
+library(caper)
+```
+
+```{r data import, include=FALSE}
+DietDat <- read.csv("EltonTraits_v1_MamFuncDat_readable.csv")
+MainDat <- read.csv("meandata.csv")
+musteloids <- read.csv("Research-Methods-Final-Project.csv")
+```
+
+## Introduction
+
+The mustelids are a family of carnivorous mammals. The animals in this family are known for their elongated body shape and short legs. We examined 61 species of musteloids to see if dietary composition explains variation in body elongation among musteloid mammals after accounting for body size and shared evolutionary ancestry. Previous investigations of musteloid evolutionary history have documented variation in patterns of body size evolution and species diversification [@law2018]. @law2019) also identified a negative relationship between body size and body elongation across musteloid mammals, suggesting that smaller species tend to exhibit relatively more elongated bodies. Elongated bodies and relatively short limbs may provide functional advantages by facilitating movement through confined spaces, such as the burrows of potential prey. These morphological adaptations suggest that differences in feeding behavior and dietary composition may help explain variation in body shape across musteloid species. 
+EltonTraits 1.0 (@wilman2014eltontraits) is a data set that has compiled foraging information for 9993 and 5400 extant bird and mammal species from previously published literature. We were able to extract diet data for 55/61 of the species in the Law et al. (2019) data set. The EltonTraits data reports what percentage of a species’ diet fits into ten separate categories (invertebrates (Inv), vertebrate endotherms (Vend), Vertebrate ectotherms (Vect), fish (Vfish), Vertebrates that are not classified further (Vunk), Scavenged food (Scav), Fruit (Fruit), Nectar and Pollen (Nect) which is not applicable with our data, seeds (Seed), and finally other plant material such as leaves, stems and roots (PlantO). We hypothesize that dietary specialization is associated with the evolution of body elongation due to the different functional demands of capturing and accessing prey.
+
+## Methods
+
+Morphological data were obtained from @law2019, whose dataset contains species-level averages of skeletal measurements for 61 musteloid species. We selected head-body elongation ratio (hbER), calculated as the combined length of the head and body divided by estimated body depth, as our response variable. The genomic mean of skeletal measurements (geomean) was used as a measure of overall body size. We created a scatterplot to visualize the relationship between body size and body elongation across all 61 musteloid species. 
+
+```{r morphology data}
+
+morph_data <- musteloids %>%
+  select(Species, hbER, geomean) %>%
+  drop_na()
+
+```
+
+
+In order to visualize our diet data for each species we are studying, we first had to remove the six species that we did not have diet data for (*Bassaricyon medius* , *Bassaricyon neblina* , *Bassariscus astutus*, *Bassariscus sumichrasti*, *Mustela vison*, and *Pekania pennanti*). We then used the pivot_longer function to combine the ten diet columns into two columns, the dietary category and the percentage assigned that category. We then used this to create a stacked bar graph.
+
+``` {R diet bar graphs set up, include=FALSE}
+diet_long <- musteloids %>%
+  select(Species, hbER, starts_with("Diet.")) %>%
+  filter(!is.na(Diet.Inv)) %>%
+  pivot_longer(
+    cols = starts_with("Diet."),
+    names_to = "Diet",
+    values_to = "Percentage"
+  )
+```
+
+Next, to investigate the relationship between dietary composition and body elongation, we consolidated the ten dietary categories into four categories: vertebrates, invertebrates, plant material, and scavenged food. We constructed simple linear regression models to examine the relationship between each dietary category and head-body elongation ratio (hbER). Multiple linear regression models were constructed to account for body size, which was quantified using the geometric mean of morphological measurements and log-transformed before analysis. Plant material was excluded as a reference category in models containing multiple dietary predictors. All models were fitted using the same 55 species. Candidate models were compared using Akaike's Information Criterion (AIC) to identify the best-supported combination of predictors while accounting for model complexity. Regression assumptions were assessed using residuals versus fitted values, normal Q-Q, scale-location, and residuals versus leverage plots.
+
+```{r regression data, include=FALSE}
+reg_dat <- musteloids %>%
+  filter(geomean > 0) %>%
+  mutate(
+    Vertebrates = Diet.Vend + Diet.Vect +
+                  Diet.Vfish + Diet.Vunk,
+
+    Invertebrates = Diet.Inv,
+
+    Plants = Diet.Fruit + Diet.Nect +
+             Diet.Seed + Diet.PlantO,
+
+    Scavenged = Diet.Scav,
+
+    log_size = log(geomean)
+  ) %>%
+  select(Species, hbER, log_size,
+         Vertebrates, Invertebrates,
+         Plants, Scavenged) %>%
+  drop_na() %>%
+  filter(is.finite(log_size))
+
+summary(with(reg_dat, Vertebrates + Invertebrates +
+                       Plants + Scavenged))
+
+# Check for variation in dietary categories
+reg_dat %>%
+  summarise(across(Vertebrates:Scavenged, sd))
+
+# Check for duplicated species
+anyDuplicated(reg_dat$Species)
+```
+
+```{r regression models, include=FALSE}
+# Simple linear regressions
+m_verts <- lm(hbER ~ Vertebrates, data = reg_dat)
+m_inverts <- lm(hbER ~ Invertebrates, data = reg_dat)
+m_plants <- lm(hbER ~ Plants, data = reg_dat)
+m_scav <- lm(hbER ~ Scavenged, data = reg_dat)
+m_size <- lm(hbER ~ log_size, data = reg_dat)
+
+# Candidate models for AIC comparison
+m0 <- lm(hbER ~ 1, data = reg_dat)
+m1 <- m_size
+m2 <- m_verts
+m3 <- lm(hbER ~ Vertebrates + log_size, data = reg_dat)
+m4 <- lm(hbER ~ Vertebrates + Invertebrates +
+           Scavenged, data = reg_dat)
+m5 <- lm(hbER ~ Vertebrates + Invertebrates +
+           Scavenged + log_size, data = reg_dat)
+```
+
+```{r regression diagnostics, include=FALSE}
+par(mfrow = c(2, 2))
+plot(m3)
+par(mfrow = c(1, 1))
+```
+# Phylogenetic analysis: To account for shared evolutionary ancestry among musteloid mammals, we obtained a time-calibrated phylogenetic tree from Law et al. (2018) through TimeTree and pruned it to include the 61 species in our dataset. We calculated Blomberg's K and Pagel's lambda using the phytools package in R to investigate phylogenetic signals in head-body elongation ratio. We then performed phylogenetic generalized least squares (PGLS) regression using the caper package for the 55 species with available dietary data. We created five models to examine the relationship between body elongation, body size, and different dietary categories while accounting for shared evolutionary ancestry. The models were compared using AIC.
+
+#Import dataset
+musteloids <- read.csv("Research-Methods-Final-Project.csv")
+
+#Import phylogenetic tree
+tree <- read.tree(
+  "https://timetree.org/api/citation/tree/4582/1?export=newick"
+)
+```
+```{r}
+#Correct species names
+treetip.label[treetip.label == "Mustela_eversmannii"] <- "Mustela_eversmanni"
+
+treetip.label[treetip.label == "Neovison_vison"] <- "Mustela_vison"
+
+treetip.label[treetip.label == "Martes_pennanti"] <- "Pekania_pennanti"
+
+#Match species
+common_species <- intersect(
+  musteloids$Species,
+  tree$tip.label
+)
+```
+```{r}
+#Prune tree
+tree_matched <- keep.tip(tree, common_species)
+
+#Check species count
+length(tree_matched$tip.label)
+
+#Plot tree
+plot(tree_matched, cex = 0.6)
+```
+
+#Investigate phylogenetic signal 
+```{r}
+# Prepare body elongation data
+hbER <- setNames(musteloidshbER,musteloidsSpecies)
+
+hbER <- hbER[tree_matched$tip.label]
+
+# Check for missing values
+sum(is.na(hbER))
+
+# Calculate Pagel's lambda
+lambda_result <- phylosig(
+  tree_matched,
+  hbER,
+  method = "lambda",
+  test = TRUE
+)
+
+print(lambda_result)
+```
+```{r}
+#calculate Blomberg's K
+set.seed(42)
+
+K_result <- phylosig(
+  tree_matched,
+  hbER,
+  method = "K",
+  test = TRUE
+)
+
+K_result
+```
+
+#Perform PGLS (prep data)
+```{r}
+#Correct scientific names in the original tree
+treetip.label[treetip.label == "Mustela_eversmannii"] <- "Mustela_eversmanni"
+
+treetip.label[treetip.label == "Neovison_vison"] <- "Mustela_vison"
+
+treetip.label[treetip.label == "Martes_pennanti"] <- "Pekania_pennanti"
+
+#Remove species with missing dietary data
+pgls_data <- musteloids %>%
+  dplyr::select(Species, hbER, geomean, starts_with("Diet.")) %>%
+  na.omit()
+
+#Check for unmatched species
+setdiff(pgls_dataSpecies,treetip.label)
+
+#Prune the original tree
+pgls_tree <- keep.tip(tree, pgls_data$Species)
+
+#Create comparative dataset
+comp_data <- comparative.data(
+  phy = pgls_tree,
+  data = pgls_data,
+  names.col = Species,
+  vcv = TRUE
+)
+
+#Check sample size
+nrow(pgls_data)
+```
+
+#Run PGLS regression models 
+```{r}
+# body size only 
+model_size <- pgls(
+  hbER ~ geomean,
+  data = comp_data,
+  lambda = "ML"
+)
+
+# Invertebrate consumption
+model_inv <- caper::pgls(
+  hbER ~ geomean + Diet.Inv,
+  data = comp_data,
+  lambda = "ML"
+)
+
+# Fish consumption
+model_fish <- caper::pgls(
+  hbER ~ geomean + Diet.Vfish,
+  data = comp_data,
+  lambda = "ML"
+)
+
+# Vertebrate endotherm consumption
+model_vend <- caper::pgls(
+  hbER ~ geomean + Diet.Vend,
+  data = comp_data,
+  lambda = "ML"
+)
+
+# Vertebrate ectotherm consumption
+model_vect <- caper::pgls(
+  hbER ~ geomean + Diet.Vect,
+  data = comp_data,
+  lambda = "ML"
+)
+```
+## Results
+```{r morphology plot}
+
+ggplot(morph_data, aes(x = geomean, y = hbER)) +
+  geom_point(color = "steelblue", size = 2.5) +
+  geom_smooth(method = "lm", se = TRUE, color = "black") +
+  labs(
+    x = "Body Size (Geometric Mean)",
+    y = "Head-Body Elongation Ratio",
+    title = "Relationship Between Body Size and Body Elongation"
+  ) +
+  theme_classic()
+
+```
+
+``` {r bar graph plot}
+diet_long <- diet_long %>%
+  mutate(Species = gsub("_", " ", Species))
+
+# Create diet bar plot
+
+diet_long %>%
+  ggplot(aes(x = reorder(Species, hbER),
+             y = Percentage,
+             fill = Diet)) +
+  geom_col(width = 0.8) +
+  coord_flip() +
+  labs(
+    x = "Species",
+    y = "Dietary Composition (%)",
+    fill = "Diet Category",
+    title = "Dietary Composition of Musteloid Mammals"
+  ) +
+  theme_classic() +
+  theme(
+    axis.text.y = element_text(size = 8),
+    axis.title = element_text(size = 12),
+    plot.title = element_text(size = 14),
+    legend.text = element_text(size = 9)
+  )
+
+
+```
+**Figure 1. Dietary composition of musteloid mammals ordered by head-body elongation ratio.** Each horizontal bar represents a species, with colored segments indicating the percentage of its diet attributed to each dietary category.
+
+```{r dietary regression plots, echo=TRUE, fig.width=8, fig.height=6}
+reg_dat %>%
+  pivot_longer(
+    cols = c(Vertebrates, Invertebrates,
+             Plants, Scavenged),
+    names_to = "Diet",
+    values_to = "Percentage"
+  ) %>%
+  ggplot(aes(x = Percentage, y = hbER)) +
+  geom_point(alpha = 0.7, size = 2) +
+  geom_smooth(method = "lm",
+              formula = y ~ x,
+              color = "steelblue",
+              se = TRUE) +
+  facet_wrap(~ Diet, ncol = 2) +
+  labs(
+    x = "Dietary Composition (%)",
+    y = "Head-Body Elongation Ratio"
+  ) +
+  theme_classic()
+```
+
+**Figure 2. Relationships between dietary composition and head-body elongation ratio across musteloid mammals. ** Each point represents a species, with regression lines and shaded regions representing fitted linear models and their 95% confidence intervals, respectively.**
+
+```{r body size plot, echo=TRUE}
+ggplot(reg_dat, aes(x = log_size, y = hbER)) +
+  geom_point(alpha = 0.7, size = 2) +
+  geom_smooth(method = "lm",
+              formula = y ~ x,
+              color = "steelblue",
+              se = TRUE) +
+  labs(
+    x = "Log Body Size",
+    y = "Head-Body Elongation Ratio",
+    title = "Relationship Between Body Size and Elongation"
+  ) +
+  theme_classic()
+```
+**Figure 3: Relationship between log-transformed body size and head-body elongation ratio among musteloid mammals.** The regression line represents the fitted linear model, with the shaded region indicating the 95% confidence interval.**
+
+
+```{r regression table, echo=TRUE}
+simple_models <- list(
+  Vertebrates = m_verts,
+  Invertebrates = m_inverts,
+  Plants = m_plants,
+  Scavenged = m_scav,
+  Body_Size = m_size
+)
+
+reg_results <- purrr::imap_dfr(
+  simple_models,
+  function(model, name) {
+
+    coef_table <- summary(model)$coefficients
+
+    tibble(
+      Predictor = name,
+      Estimate = coef(model)[2],
+      R2 = summary(model)$r.squared,
+      P_value = if (nrow(coef_table) > 1)
+        coef_table[2, 4] else NA_real_
+    )
+  }
+)
+
+reg_results <- reg_results %>%
+  mutate(P_value = formatC(P_value, format = "e", digits = 2))
+
+knitr::kable(
+  reg_results,
+  digits = 4,
+  caption = "Table 1. Simple linear regression results for predictors of body elongation."
+)
+```
+
+Simple linear regression analyses across 55 musteloid species revealed a significant positive relationship between vertebrate consumption and body elongation (R² = 0.378, p = 5.81 × 10⁻⁷). Consumption of invertebrates (R² = 0.162, p = 0.0023) and plant material (R² = 0.147, p = 0.0039) was negatively associated with body elongation, while scavenged food exhibited no significant relationship (R² = 0.013, p = 0.411). Body size was negatively associated with elongation and explained 56.5% of the observed variation in head-body elongation ratio (p = 3.87 × 10⁻¹¹).
+
+```{r aic selection, echo=TRUE}
+aic_table <- AIC(m0, m1, m2, m3, m4, m5) %>%
+  as.data.frame() %>%
+  rownames_to_column("Model") %>%
+  arrange(AIC) %>%
+  mutate(
+    Delta_AIC = AIC - min(AIC),
+    Weight = exp(-0.5 * Delta_AIC) /
+             sum(exp(-0.5 * Delta_AIC))
+  )
+
+aic_table <- aic_table %>%
+  mutate(Predictors = recode(
+    Model,
+    m0 = "Null",
+    m1 = "Body size",
+    m2 = "Vertebrates",
+    m3 = "Vertebrates + body size",
+    m4 = "Dietary composition",
+    m5 = "Dietary composition + body size"
+  )) %>%
+  relocate(Predictors, .after = Model)
+
+knitr::kable(
+  aic_table,
+  digits = 3,
+  caption = "Table 2. AIC comparison of candidate models predicting body elongation."
+)
+```
+
+AIC model selection identified vertebrate consumption and body size as the best supported combination of predictors (AIC = 96.77, Akaike weight = 0.835). Together, these variables explained 72.4% of the variation in head-body elongation ratio. Vertebrate consumption remained positively associated with elongation after accounting for body size (β = 0.0131, p = 1.22 × 10⁻⁶), while body size remained negatively associated with elongation (β = −1.471, p = 9.63 × 10⁻¹¹). The inclusion of vertebrate consumption substantially improved model support relative to the body-size-only model (ΔAIC = 23.14).
+
+```{r model comparison, include=FALSE}
+
+candidate_models <- list(
+  m0 = m0,
+  m1 = m1,
+  m2 = m2,
+  m3 = m3,
+  m4 = m4,
+  m5 = m5
+)
+
+best_model_name <- aic_table$Model[1]
+
+best_model <- candidate_models[[best_model_name]]
+
+summary(best_model)
+
+confint(best_model)
+```
+
+```{r full model, include=FALSE}
+summary(m5)
+```
+
+#Phylogenetic analysis: Both Blomberg's K (K = 0.758, p = 0.001) and Pagel's lambda (λ = 0.991, p < 0.001) indicated significant phylogenetic signal, suggesting that closely related musteloid species have similar body elongation ratios.
+Body size had a significant negative relationship with body elongation across all five PGLS models (p < 0.001). Vertebrate endotherm consumption was the only dietary predictor with a significant relationship at the unadjusted significance level (β = 0.00775, p = 0.037). This model also had the lowest AIC (106.419), although the invertebrate and fish models received similar support. Overall, these results provide partial support for our hypothesis that dietary composition is associated with body elongation after accounting for body size and shared evolutionary ancestry.
+#PGLS results 
+```{r}
+summary(model_size)
+summary(model_inv)
+summary(model_fish)
+summary(model_vend)
+summary(model_vect)
+
+```
+#compare models 
+```{r}
+AIC(model_size,
+    model_inv,
+    model_fish,
+    model_vend,
+    model_vect)
+```
+#AIC table
+```{r}
+aic_table <- AIC(model_size,
+                 model_inv,
+                 model_fish,
+                 model_vend,
+                 model_vect)
+
+aic_tabledeltaAIC<-aictableAIC - min(aic_table$AIC)
+
+aic_table <- aic_table[order(aic_table$AIC), ]
+
+knitr::kable(aic_table, digits = 3)
+```
+
+```{r}
+summary(model_vend)
+summary(model_inv)
+summary(model_fish)
+summary(model_size)
+summary(model_vect)
+```
+
+#create phylogenetic visualizations 
+```{r, fig.width=10, fig.height=12}
+
+# Match head-body elongation values to species
+hbER <- setNames(musteloidshbER,musteloidsSpecies)
+
+hbER <- hbER[tree_matched$tip.label]
+
+# Create continuous trait map
+elongation_map <- contMap(
+  tree_matched,
+  hbER,
+  plot = FALSE
+)
+
+# Plot phylogenetic tree with mapped traits
+plot(elongation_map,
+     fsize = 0.7,
+     lwd = 3,
+     legend = TRUE,
+     main = "Evolution of Body Elongation in Musteloid Mammals")
+```
+
+## Discussion
+
+Our findings demonstrate a significant negative relationship between body size and head-body elongation ratio, consistent with the findings of Law et al. (2019). Smaller, elongated bodies may provide functional advantages by allowing individuals to maneuver through confined spaces. Previous experimental research demonstrated that ferrets are capable of relatively efficient locomotion under stimulated tunnel conditions [@honer2016]. When considering the positive relationship between vertebrate endotherm consumption and body elongation, this morphology may facilitate access to small mammalian prey size, habitat preferences, and hunting strategies would help clarify the functional relationship between dietary composition and body elongation. 
+
+Regression diagnostics indicated minor departures from normality and constant residual variance, with Pteronura brasiliensis identified as a potentially influential observation. However, a sensitivity analysis excluding this species did not alter the direction or statistical significance of either predictor. Therefore, the species was retained in the final analysis. 
+
+Future research should be done to see if there's other contributing factors in determining body shape for musteloids. Other research such as @rodrigues2023habitat suggest that habitat could be the biggest contributing factor in terms of body size evolution in the Musteliade family. 
+
+### Author contributions 
+
+Grace conducted the simple and multiple linear regression analyses, assessed the influence of body size on elongation, performed AIC model selection, generated regression figures and model comparison tables, and wrote the corresponding Methods and Results sections. Olivia combined the exisitng EltonTraits diet data with our main data set, creating a new csv file. Olivia also wrote a significant portion of the introduction and did the corresponding diet sections of the results and methods.Sophia Purifory obtained and prepared the phylogenetic tree, matched species to the combined dataset, investigated phylogenetic signal, performed PGLS analyses & AIC model comparisons, created phylogenetic visualizations, and wrote the corresponding parts of the Methods and Results sections. Kaya Serrano reviewed previous literature on musteloid morphology, prepared morphological data, visualized the relationship between body size and head-body elongation, and contributed to parts of the Introduction, Methods, and Discussion sections. 
+
+### AI use statement
+
+AI was used to interpret and troubleshoot errors. AI was also used to help find differences overlooked when comparing our data with potential phylogenetic trees. 
+AI was used to assist in understanding morphological variables and drafting a preliminary project outline to organize the division of responsibilities among group members.
+### References
+@horner2016
+@law2019shared
+@law2018
+@rodrigues2023habitat
+@wilman2014
+@wilman2014eltontraits
+
+<div class="comment">
+I really liked the biological question here. You took a familiar feature of weasels and their relatives and asked whether what they eat helps explain why some species are more elongated than others. Putting the species in order of elongation in Figure 1 was a thoughtful choice. It lets the reader look for the dietary pattern before seeing a regression.
+
+For me, the most interesting result is how much vertebrate consumption adds to the body-size model. Log body size alone explained 56.5% of the variation in elongation. Adding vertebrate consumption brought that to 72.4%. The comparison I most wanted to see was that same model fitted with PGLS. As written, you changed three things at once: you accounted for ancestry, switched from log to raw body size, and split vertebrate prey into separate categories. Fitting hbER ~ log_size + Vertebrates both ways on the same 55 species would answer your central question much more directly.
+
+I also liked the connection you drew to hunting in confined spaces. A weasel pursuing a mammal into its burrow and an otter catching a fish can both score high on vertebrate consumption, yet the two face quite different demands on body shape. That distinction gives you a sharper follow-up question. I’d treat the endotherm result (p = 0.037, unadjusted) as a lead worth pursuing, especially since the fish and invertebrate models received similar AIC support.
+
+One practical point: several object references in the submitted phylogenetic code appear to have lost their $ signs. I’d fix those and knit the report from a clean session. Overall, this is a thoughtful comparative project, and that one matched model comparison would make the strongest part of it considerably stronger.
+
+
+There are some formatting issues that leave the report messy, however [-5]. Several headings, including #PGLS results, need a space after the #, and the entire paragraph introducing the phylogenetic analysis is formatted as a heading. The tree-import code also appears outside an R chunk. 
+
+The list of @ citation keys under References is a nuiscence. Let R Markdown generate the bibliography from BIOL3140.bib. There’s also a stray closing parenthesis after @law2019 in the Introduction. 
+
+Overall, an outstanding effort!
+
+Total points: 95
+</div>
+
+
+
+#Peer evaluation: 
+
+Your peer(s) found that you were helpful in all aspects of the project.This was effective team work.
